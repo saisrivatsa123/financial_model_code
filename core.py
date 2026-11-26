@@ -7,16 +7,161 @@ from datetime import datetime
 from html.parser import HTMLParser
 from urllib.parse import urlparse
 from dotenv import load_dotenv
+from decimal import Decimal, InvalidOperation
+
 load_dotenv()
 # ----------------------------------------------------------------------------
 # Settings (override with Space "Variables and secrets")
 # ----------------------------------------------------------------------------
-GGUF_PATH = os.environ.get("GGUF_PATH", "models/finee-gpt2-q4_k_m.gguf")
-MODEL_URL = os.environ.get("MODEL_URL", "https://github.com/saisrivatsa123/LLM_Finance_Model/blob/main/finee-gpt2-f16.gguf")          # one or more comma-separated links, tried in order (GitHub raw/blob links or Hugging Face resolve links)
+GGUF_PATH = os.environ.get("GGUF_PATH", "")
+path = os.environ.get("MODEL_URL", "")          # one or more comma-separated links, tried in order (GitHub raw/blob links or Hugging Face resolve links)
 GITHUB_TOKEN = os.environ.get("GITHUB_TOKEN", "")    # only if the GitHub repo is private
 XLSX_NAME = os.environ.get("XLSX_NAME", "bank_messages.xlsx")
 HF_DATASET_REPO = os.environ.get("HF_DATASET_REPO", "")   # optional private dataset repo used as a backup of the sheet
 HF_TOKEN = os.environ.get("HF_TOKEN", "")
+
+
+def extract_transaction_amount(message):
+
+    message = message.replace("**", "")
+    message = re.sub(r"\s+", " ", message).strip()
+
+    currency = r"(?:Rs\.?|INR|₹)\s*"
+    amount = r"(\d[\d,]*(?:\.\d{1,2})?)(?![\d,]|\.\d)"
+
+    keywords = (
+        r"(?:debited|credited|sent|received|paid|spent|"
+        r"withdrawn|transferred|charged|deducted|deposited|"
+        r"refunded)"
+    )
+
+    patterns = [
+
+        # Rs.1156.20 has been debited
+        rf"{currency}{amount}\s+"
+        rf"(?:(?:has\s+been|have\s+been|is|was|were)\s+)?"
+        rf"(?:(?:successfully)\s+)?{keywords}\b",
+
+        # Sent Rs.80.00 / Received INR 500
+        rf"\b{keywords}\s+"
+        rf"(?:(?:with|by|of|for)\s+)?{currency}{amount}"
+    ]
+
+    amounts = set()
+
+    for pattern in patterns:
+
+        for match in re.finditer(pattern, message, re.I):
+
+            try:
+                value = Decimal(
+                    match.group(1).replace(",", "")
+                )
+
+                if value.is_finite() and value > 0:
+                    amounts.add(value)
+
+            except InvalidOperation:
+                continue
+
+    # Return only an unambiguous transaction amount
+    if len(amounts) == 1:
+        return amounts.pop()
+
+    return None
+
+def extract_merchant(message):
+
+    message = message.replace("**", "")
+    message = re.sub(r"\s+", " ", message).strip()
+
+    patterns = [
+
+        # UPI VPA with beneficiary name in parentheses
+        r"\bVPA\s+[^\s()]*@[^\s()]+\s*\(([^()]+)\)",
+
+        # Credit card transactions
+        r"\btowards\s+(.+?)\s+on\s+\d{1,2}\b",
+
+        # Outgoing UPI transactions
+        r"\bsent\b.*?\bto\s+(.+?)\s+on\s+\d{1,2}\b",
+
+        # Paid transactions
+        r"\bpaid\b.*?\bto\s+(.+?)\s+on\s+\d{1,2}\b"
+    ]
+
+    for pattern in patterns:
+
+        match = re.search(
+            pattern,
+            message,
+            re.IGNORECASE
+        )
+
+        if match:
+            return match.group(1).strip()
+
+    return None
+def classify_merchant(merchant):
+
+    if not merchant:
+        return None
+
+    categories = {
+        "fuel": [
+            "filling sta",
+            "petrol",
+            "fuel",
+            "indian oil",
+            "bharat petroleum",
+            "hindustan petroleum"
+        ],
+
+        "food": [
+            "cafe",
+            "restaurant",
+            "pizza",
+            "bistro",
+            "swiggy",
+            "zomato",
+            "bakery",
+            "chat bhandar",
+            "chaat",
+            "tiffin",
+            "biryani",
+            "hotel",
+            "mess",
+            "canteen",
+            "food court",
+            "sweet shop"
+        ],
+
+        "grocery": [
+            "supermarket",
+            "grocery",
+            "dmart"
+        ],
+
+        "shopping": [
+            "amazon",
+            "flipkart",
+            "myntra"
+        ],
+
+        "health": [
+            "hospital",
+            "pharmacy",
+            "medical"
+        ]
+    }
+
+    merchant = merchant.lower()
+
+    for category, keywords in categories.items():
+        if any(keyword in merchant for keyword in keywords):
+            return category
+
+    return None
 
 
 def data_dir():
@@ -83,53 +228,170 @@ def _download(url, dest):
 
 
 def model_status():
-    if _is_gguf(GGUF_PATH):
-        return f"ready ({os.path.getsize(GGUF_PATH) / 1e6:.0f} MB)"
-    return "downloads on first use" if MODEL_URL else "missing: set MODEL_URL"
+    import tempfile
+    from pathlib import Path
+
+    if _LLM is not None:
+        return "Model loaded and ready"
+
+    if GGUF_PATH and _is_gguf(GGUF_PATH):
+        return "Model available locally"
+
+    if path:
+        filename = Path(urlparse(path).path).name
+        cached_path = Path(tempfile.gettempdir()) / filename
+
+        if _is_gguf(cached_path):
+            return (
+                f"Cached model "
+                f"({cached_path.stat().st_size / 1024**2:.2f} MiB)"
+            )
+
+        return "Downloads on first use"
+
+    return "Missing: set MODEL_URL"
 
 
-def ensure_model():
-    if _is_gguf(GGUF_PATH):
+def ensure_model(path):
+    import tempfile
+    from pathlib import Path
+    from urllib.parse import urlparse
+
+    # Use configured local model if available
+    if GGUF_PATH and _is_gguf(GGUF_PATH):
         return GGUF_PATH
-    urls = [_normalize_url(u) for u in MODEL_URL.split(",") if u.strip()]
-    if os.path.exists(GGUF_PATH):                          # e.g. an LFS pointer committed by mistake
-        if not urls:
-            raise RuntimeError(f"{GGUF_PATH} exists but is not a GGUF file (a Git LFS pointer?). "
-                               "Set MODEL_URL or re-upload the model with Git LFS.")
-        os.remove(GGUF_PATH)
-    if not urls:
-        raise FileNotFoundError(f"{GGUF_PATH} not found. Set MODEL_URL to the GitHub link of the .gguf file.")
-    os.makedirs(os.path.dirname(GGUF_PATH) or ".", exist_ok=True)
-    errors = []
-    for u in urls:
-        try:
-            _download(u, GGUF_PATH)
-            return GGUF_PATH
-        except Exception as e:
-            errors.append(f"{u} -> {e}")
-    raise RuntimeError("Could not download the model:\n" + "\n".join(errors))
 
+    if not path:
+        raise ValueError("MODEL_URL is not configured")
+
+    # Dynamically obtain the model filename
+    filename = Path(urlparse(path).path).name
+
+    if not filename.endswith(".gguf"):
+        raise ValueError("MODEL_URL must point to a GGUF file")
+
+    model_path = Path(tempfile.gettempdir()) / filename
+
+    # Download only if a valid model is unavailable
+    if not _is_gguf(model_path):
+
+        print("Fetching model from GitHub...")
+
+        _download(_normalize_url(path), str(model_path))
+
+        if not _is_gguf(model_path):
+            raise ValueError("Invalid GGUF model file")
+
+        print("Model fetched successfully!")
+
+    else:
+        print("Using cached model!")
+
+    print(
+        f"Model size: "
+        f"{model_path.stat().st_size / 1024**2:.2f} MiB"
+    )
+
+    return str(model_path)
+
+# def get_llm():
+#     global _LLM
+#     with _LLM_LOCK:
+#         if _LLM is None:
+#             from langchain_community.llms import LlamaCpp
+#             # _LLM = LlamaCpp(
+#             #     model_path=ensure_model(),
+#             #     n_ctx=1024,
+#             #     n_batch=256,                       # the default (8) makes prompt reading slow
+#             #     n_threads=os.cpu_count() or 2,
+#             #     max_tokens=200,                    # JSON answers are short; 1000 only invites rambling
+#             #     temperature=0,                     # deterministic extraction (0.3 can corrupt numbers)
+#             #     verbose=False,
+#             # )
+#             print("Check #1:", path)
+#             _LLM = LlamaCpp(
+#                 # Model configuration
+#                 model_path=ensure_model(path),
+#                 name="Private Finance AI",
+#
+#                 # Context configuration
+#                 n_ctx=1024,
+#                 max_tokens=512,
+#
+#                 # Generation configuration
+#                 temperature=0.0,
+#                 top_k=40,
+#                 top_p=0.95,
+#                 seed=42,
+#                 repeat_penalty=1.0,
+#                 last_n_tokens_size=64,
+#
+#                 # Hardware configuration
+#                 n_threads=4,
+#                 n_batch=128,
+#                 n_gpu_layers=-1,
+#                 use_mmap=True,
+#                 use_mlock=False,
+#
+#                 # Output configuration
+#                 echo=False,
+#                 streaming=False,
+#                 verbose=False,
+#                 cache=False
+#             )
+#         return _LLM
 
 def get_llm():
+
     global _LLM
+
     with _LLM_LOCK:
+
         if _LLM is None:
+
             from langchain_community.llms import LlamaCpp
+
             _LLM = LlamaCpp(
-                model_path=ensure_model(),
+
+                # Model configuration
+                model_path=ensure_model(path),
+                name="Private Finance AI",
+
+                # Context configuration
                 n_ctx=1024,
-                n_batch=256,                       # the default (8) makes prompt reading slow
-                n_threads=os.cpu_count() or 2,
-                max_tokens=200,                    # JSON answers are short; 1000 only invites rambling
-                temperature=0,                     # deterministic extraction (0.3 can corrupt numbers)
+                max_tokens=512,
+
+                # Generation configuration
+                temperature=0.0,
+                top_k=40,
+                top_p=0.95,
+                seed=42,
+                repeat_penalty=1.0,
+                last_n_tokens_size=64,
+
+                # Hardware configuration
+                n_threads=4,
+                n_batch=128,
+                n_gpu_layers=int(
+                    os.environ.get("N_GPU_LAYERS", "0")
+                ),
+                use_mmap=True,
+                use_mlock=False,
+
+                # Output configuration
+                echo=False,
+                streaming=False,
                 verbose=False,
+                cache=False
             )
+
+            print("Model loaded successfully!")
+
         return _LLM
 
 
 def prompt_of(text):
-    # Must match the training format exactly
-    return f"Extract financial entities from: {text}\n### JSON:\n"
+    return f"{text}\n\n### JSON:\n"
 
 
 def first_json(text):
@@ -146,7 +408,7 @@ def first_json(text):
 def run_model(text):
     llm = get_llm()
     with _GEN_LOCK:
-        out = llm.invoke(prompt_of(text), stop=["###", "<|endoftext|>"])
+        out = llm.invoke(prompt_of(text))
     return first_json(out)
 
 
@@ -219,44 +481,161 @@ def numbers_in(text):
 
 
 def validate_transaction(data, message):
-    """Check the model's answer against the text. Returns (clean, None) or (None, reason)."""
+
     if not isinstance(data, dict) or not data:
-        return None, "empty"
-    try:
-        amt = float(data.get("amount"))
-    except (TypeError, ValueError):
-        return None, "no valid amount"
-    if not any(abs(n - amt) < 0.01 for n in numbers_in(message)):
-        return None, "amount not found in message"
-    has_d, has_c = bool(DEBIT.search(message)), bool(CREDIT.search(message))
-    t = data.get("type")
-    if t not in ("debit", "credit"):
-        t = "debit" if has_d and not has_c else "credit" if has_c and not has_d else None
-    if t is None:
-        return None, "type unclear"
-    if (t == "debit" and not has_d) or (t == "credit" and not has_c):
-        return None, f"type '{t}' contradicts message wording"
+        return None, "empty model response"
+
     data = dict(data)
-    data["type"] = t
+
+    # ------------------------------------------------
+    # 1. Validate and correct transaction amount
+    # ------------------------------------------------
+
+    actual_amount = extract_transaction_amount(message)
+
+    try:
+        predicted_amount = Decimal(str(data.get("amount")))
+
+        if not predicted_amount.is_finite():
+            predicted_amount = None
+
+    except (InvalidOperation, TypeError, ValueError):
+        predicted_amount = None
+
+    if actual_amount is not None:
+
+        if predicted_amount != actual_amount:
+
+            print(
+                f"Amount corrected: "
+                f"{predicted_amount} -> {actual_amount}"
+            )
+
+        data["amount"] = float(actual_amount)
+
+    else:
+
+        return None, "Unable to verify transaction amount"
+
+    # ------------------------------------------------
+    # 2. Validate transaction type
+    # ------------------------------------------------
+
+    has_d = bool(DEBIT.search(message))
+    has_c = bool(CREDIT.search(message))
+
+    if has_d and not has_c:
+        data["type"] = "debit"
+
+    elif has_c and not has_d:
+        data["type"] = "credit"
+
+    else:
+        return None, "Transaction type unclear"
+
+    # ------------------------------------------------
+    # 3. Validate and correct merchant
+    # ------------------------------------------------
+
+    actual_merchant = extract_merchant(message)
+
+    if actual_merchant:
+
+        if data.get("merchant") != actual_merchant:
+
+            print(
+                f"Merchant corrected: "
+                f"{data.get('merchant')} -> {actual_merchant}"
+            )
+
+        data["merchant"] = actual_merchant
+
+    elif data.get("merchant"):
+
+        merchant = str(data["merchant"]).strip()
+        if merchant.lower() not in message.lower():
+            data["merchant"] = None
+            data["category"] = None
+            data["is_p2m"] = None
+
+    # ------------------------------------------------
+    # 4. Correct merchant category
+    # ------------------------------------------------
+
+    # Only reuse memory for merchants independently extracted from the message.
+    from learning import lookup_category
+    learned_category = lookup_category(actual_merchant, data.get("type"))
+    actual_category = learned_category or classify_merchant(data.get("merchant"))
+
+    if actual_category:
+
+        if data.get("category") != actual_category:
+
+            print(
+                f"Category corrected: "
+                f"{data.get('category')} -> {actual_category}"
+            )
+
+        data["category"] = actual_category
+
+    # 5. Correct explicit account suffix, date and UPI mode.
+    account_match = re.search(
+        r"\b(?:account|a/c|acct)\s+ending\s+(?:in\s+)?(\d{3,4})\b", message, re.I
+    )
+    if account_match:
+        data["account"] = account_match.group(1)
+
+    date_match = re.search(r"\bon\s+(\d{1,2}[-/]\d{1,2}[-/]\d{2,4})\b", message, re.I)
+    if date_match:
+        verified_date = parse_date(date_match.group(1))
+        if verified_date:
+            # Preserve a model-provided time only if the message contains it;
+            # otherwise the verified date is sufficient for a date-only alert.
+            if not re.search(r"\b\d{1,2}:\d{2}(?::\d{2})?\b", message):
+                data["date"] = verified_date
+
+    if re.search(r"\b(?:UPI|VPA)\b", message, re.I):
+        data["transaction_mode"] = "UPI"
+
     return data, None
 
-
 def process_text(message):
-    """One message -> {message_type: transaction | balance_alert | needs_review | other, ...}"""
+
     message = message.strip()
+
     if DEBIT.search(message) or CREDIT.search(message):
+
         if not CURRENCY.search(message):
             return {"message_type": "other"}
-        data = run_model(message)
-        if not data:
-            return {"message_type": "other"}
-        data, why = validate_transaction(to_canonical(data), message)
-        if data is None:
-            return {"message_type": "needs_review", "reason": why}
-        data["message_type"] = "transaction"
-        return data
-    return parse_balance_alert(message) or {"message_type": "other"}
 
+        data = run_model(message)
+
+        if not isinstance(data, dict) or not data:
+
+            return {
+                "message_type": "needs_review",
+                "reason": "Model failed to generate valid JSON"
+            }
+
+        data, why = validate_transaction(
+            to_canonical(data),
+            message
+        )
+
+        if data is None:
+
+            return {
+                "message_type": "needs_review",
+                "reason": why
+            }
+
+        data["message_type"] = "transaction"
+
+        return data
+
+    return parse_balance_alert(message) or {
+        "message_type": "other"
+    }
 
 # ----------------------------------------------------------------------------
 # Email text cleaning: keep only the sentences that matter (emails are long, the model is small)
@@ -287,15 +666,23 @@ def html_to_text(html):
     return "".join(p.parts)
 
 
-def clean_email_text(body, max_chars=700):
-    text = body.replace("\xa0", " ").replace("\r", "")
-    text = re.sub(r"[ \t]+", " ", text)
-    pieces = []
-    for line in text.split("\n"):
-        pieces += re.split(r"(?<=[.!?])\s+(?=[A-Z])", line.strip())
-    keep = [s.strip() for s in pieces
-            if s.strip() and (DEBIT.search(s) or CREDIT.search(s) or CURRENCY.search(s) or BAL_KW.search(s))]
-    return " ".join(keep[:4])[:max_chars].strip()
+# def clean_email_text(body, max_chars=700):
+#     text = body.replace("\xa0", " ").replace("\r", "")
+#     text = re.sub(r"[ \t]+", " ", text)
+#     pieces = []
+#     for line in text.split("\n"):
+#         pieces += re.split(r"(?<=[.!?])\s+(?=[A-Z])", line.strip())
+#     keep = [s.strip() for s in pieces
+#             if s.strip() and (DEBIT.search(s) or CREDIT.search(s) or CURRENCY.search(s) or BAL_KW.search(s))]
+#     return " ".join(keep[:4])[:max_chars].strip()
+def clean_email_text(body, max_chars=None):
+
+    text = body.replace("\xa0", " ")
+    text = text.replace("\r\n", "\n")
+    text = text.replace("\r", "\n")
+    text = text.replace("**", "")
+
+    return text.strip()
 
 
 # ----------------------------------------------------------------------------
