@@ -220,12 +220,70 @@ def transaction_key(row):
     return hashlib.sha256(json.dumps(identity).encode()).hexdigest()
 
 
+# def _timestamp(value):
+#     if value is None or str(value).strip() == '':
+#         return None
+#     if isinstance(value, datetime):
+#         return value
+#     return str(value)
+
+
 def _timestamp(value):
-    if value is None or str(value).strip() == '':
+
+    from datetime import datetime, date
+
+    if value is None:
         return None
-    if isinstance(value, datetime):
+
+    if isinstance(value, (datetime, date)):
         return value
-    return str(value)
+
+    value = str(value).strip()
+
+    if value.lower() in ("", "none", "null", "nan", "nat"):
+        return None
+
+    # Handle ISO dates and timestamps
+    try:
+        return datetime.fromisoformat(
+            value.replace("Z", "+00:00")
+        )
+    except ValueError:
+        pass
+
+    # Handle Indian bank date formats
+    formats = [
+        "%d-%m-%Y",
+        "%d-%m-%y",
+        "%d/%m/%Y",
+        "%d/%m/%y",
+        "%d-%b-%Y",
+        "%d-%b-%y",
+        "%d/%b/%Y",
+        "%d/%b/%y",
+        "%d %b %Y",
+        "%d %B %Y",
+        "%Y/%m/%d",
+        "%d-%m-%Y %H:%M:%S",
+        "%d-%m-%y %H:%M:%S",
+        "%d-%m-%Y %H:%M",
+        "%d-%m-%y %H:%M",
+        "%d/%m/%Y %H:%M:%S",
+        "%d/%m/%y %H:%M:%S",
+        "%d/%m/%Y %H:%M",
+        "%d/%m/%y %H:%M",
+    ]
+
+    for fmt in formats:
+        try:
+            return datetime.strptime(value, fmt)
+        except ValueError:
+            continue
+
+    raise ValueError(
+        f"Unsupported transaction date format: {value}"
+    )
+
 
 
 def _json_safe(value):

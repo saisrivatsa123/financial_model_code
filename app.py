@@ -46,7 +46,7 @@ def editable_table(df, sheet_name):
         st.dataframe(
             df,
             hide_index=True,
-            use_container_width=True
+            width='stretch'
         )
 
         return
@@ -210,7 +210,7 @@ def editable_table(df, sheet_name):
             f"editor_{sheet_name}_"
             f"{st.session_state[version_key]}_{row_signature}"
         ),
-        use_container_width=True,
+        width='stretch',
         hide_index=True,
         num_rows="fixed",
         disabled=disabled_columns,
@@ -821,7 +821,7 @@ def editable_table(df, sheet_name):
 
                         hide_index=True,
 
-                        use_container_width=True
+                        width='stretch'
                     )
 
                     # ------------------------------------

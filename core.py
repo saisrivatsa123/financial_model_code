@@ -359,7 +359,7 @@ def get_llm():
 
                 # Context configuration
                 n_ctx=1024,
-                max_tokens=512,
+                max_tokens=256,
 
                 # Generation configuration
                 temperature=0.0,
@@ -405,11 +405,159 @@ def first_json(text):
         return None
 
 
+# def run_model(text):
+#     llm = get_llm()
+#     with _GEN_LOCK:
+#         out = llm.invoke(prompt_of(text))
+#     return first_json(out)
+
+
 def run_model(text):
+
     llm = get_llm()
+
+    # Preserve the original message outside this function
+    text = clean_email_text(text)
+
+    # Remove unnecessary URLs
+    text = re.sub(r"https?://\S+", " ", text)
+
+    context_limit = llm.client.n_ctx()
+    output_budget = llm.max_tokens
+    safety_margin = 16
+
+    input_budget = (
+        context_limit
+        - output_budget
+        - safety_margin
+    )
+
+    if input_budget <= 0:
+        raise ValueError("Invalid model token configuration")
+
     with _GEN_LOCK:
-        out = llm.invoke(prompt_of(text))
-    return first_json(out)
+
+        tokenizer = llm.client.tokenize
+
+        def count_tokens(value):
+            return len(
+                tokenizer(
+                    value.encode("utf-8"),
+                    add_bos=True
+                )
+            )
+
+        prompt = prompt_of(text)
+        original_count = count_tokens(prompt)
+
+        print(
+            f"[model] Original input tokens: {original_count}"
+        )
+
+        # ------------------------------------------------
+        # 1. Prioritize financial content for long emails
+        # ------------------------------------------------
+
+        if original_count > input_budget:
+
+            lines = [
+                line.strip()
+                for line in text.splitlines()
+                if line.strip()
+            ]
+
+            selected = set()
+
+            financial_pattern = re.compile(
+                r"\b(?:debited|credited|sent|paid|spent|"
+                r"received|withdrawn|transferred|amount|"
+                r"account|merchant|transaction|reference|"
+                r"UPI|VPA|balance|HDFC|ICICI|SBI|"
+                r"INR|date)\b|₹|Rs\.?",
+                re.I
+            )
+
+            for i, line in enumerate(lines):
+
+                if financial_pattern.search(line):
+
+                    # Preserve surrounding lines
+                    for j in range(
+                        max(0, i - 1),
+                        min(len(lines), i + 2)
+                    ):
+                        selected.add(j)
+
+            if selected:
+
+                text = "\n".join(
+                    lines[i] for i in sorted(selected)
+                )
+
+            prompt = prompt_of(text)
+
+        # ------------------------------------------------
+        # 2. Enforce the actual model token budget
+        # ------------------------------------------------
+
+        if count_tokens(prompt) > input_budget:
+
+            suffix_tokens = count_tokens(prompt_of(""))
+
+            text_budget = input_budget - suffix_tokens
+
+            if text_budget <= 0:
+                return None
+
+            message_tokens = tokenizer(
+                text.encode("utf-8"),
+                add_bos=False
+            )[:text_budget]
+
+            while message_tokens:
+
+                trimmed_text = llm.client.detokenize(
+                    message_tokens
+                ).decode("utf-8", errors="ignore")
+
+                prompt = prompt_of(trimmed_text)
+
+                if count_tokens(prompt) <= input_budget:
+                    break
+
+                message_tokens = message_tokens[:-1]
+
+            if not message_tokens:
+                return None
+
+        final_count = count_tokens(prompt)
+
+        # Final protection against context overflow
+        if final_count + output_budget > context_limit:
+            raise ValueError("Model context budget exceeded")
+
+        print(
+            f"[model] Final input tokens: {final_count}"
+        )
+
+        print(
+            f"[model] Output token budget: {output_budget}"
+        )
+
+        print(
+            f"[model] Context limit: {context_limit}"
+        )
+
+        out = llm.invoke(prompt)
+
+    result = first_json(out)
+
+    if isinstance(result, dict):
+        print("[model] JSON extraction successful")
+    else:
+        print("[model] JSON extraction failed")
+
+    return result
 
 
 # ----------------------------------------------------------------------------
@@ -675,12 +823,52 @@ def html_to_text(html):
 #     keep = [s.strip() for s in pieces
 #             if s.strip() and (DEBIT.search(s) or CREDIT.search(s) or CURRENCY.search(s) or BAL_KW.search(s))]
 #     return " ".join(keep[:4])[:max_chars].strip()
+# def clean_email_text(body, max_chars=None):
+#
+#     text = body.replace("\xa0", " ")
+#     text = text.replace("\r\n", "\n")
+#     text = text.replace("\r", "\n")
+#     text = text.replace("**", "")
+#
+#     return text.strip()
+
+
+
 def clean_email_text(body, max_chars=None):
 
-    text = body.replace("\xa0", " ")
+    if not body:
+        return ""
+
+    text = str(body)
+
+    # Convert HTML if required
+    if re.search(
+        r"<(?:html|body|table|div|td|p|br)\b",
+        text,
+        re.I
+    ):
+        text = html_to_text(text)
+
+    # Normalize whitespace characters
+    text = text.replace("\xa0", " ")
     text = text.replace("\r\n", "\n")
     text = text.replace("\r", "\n")
-    text = text.replace("**", "")
+
+    # Remove invisible characters
+    text = re.sub(r"[\u200b\u200c\u200d\ufeff]", "", text)
+
+    # Normalize each line independently
+    lines = []
+
+    for line in text.splitlines():
+
+        line = re.sub(r"[ \t]+", " ", line).strip()
+
+        if line:
+            lines.append(line)
+
+    # Preserve all non-empty lines
+    text = "\n".join(lines)
 
     return text.strip()
 
