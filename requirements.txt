@@ -1,4 +1,4 @@
-streamlit
+streamlit>=1.51
 pandas
 openpyxl
 requests
@@ -6,3 +6,12 @@ huggingface_hub
 langchain-core
 langchain-community
 llama-cpp-python
+numpy
+sentence-transformers
+matplotlib
+reportlab
+psycopg[binary]
+plotly>=6.1.1
+kaleido>=1.0
+python-dotenv
+tzdata

@@ -5,6 +5,7 @@ import core
 import service
 import database as db
 import learning
+from finance_chat_widget import render_finance_chat
 
 
 st.set_page_config(page_title="Bank Alerts Analyzer", page_icon="💳", layout="wide")
@@ -1211,3 +1212,5 @@ with tab_try:
                 result = db.save_rows([row])
                 st.cache_data.clear()
                 st.success(f"Saved: {result}")
+
+render_finance_chat()

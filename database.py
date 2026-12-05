@@ -37,7 +37,7 @@ EDITABLE_COLUMNS = {
 
 
 def get_connection():
-    return psycopg.connect(os.environ['DATABASE_URL'], connect_timeout=15)
+    return psycopg.connect(os.environ['NEON_DATABASE_URL'], connect_timeout=15)
 
 
 def save_reprocessed_record(message_id, row):
