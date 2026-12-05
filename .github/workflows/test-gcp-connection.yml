@@ -1,0 +1,44 @@
+
+name: Test GCP Connection
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  test-connection:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@v3
+        with:
+          project_id: ${{ vars.GCP_PROJECT_ID }}
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+
+      - name: Set up Google Cloud CLI
+        uses: google-github-actions/setup-gcloud@v3
+
+      - name: Test VM connection through IAP
+        run: |
+          gcloud compute ssh \
+            saisrivatsa143@${{ vars.GCP_VM_NAME }} \
+            --project="${{ vars.GCP_PROJECT_ID }}" \
+            --zone="${{ vars.GCP_VM_ZONE }}" \
+            --tunnel-through-iap \
+            --ssh-key-expire-after=20m \
+            --quiet \
+            --command="hostname; whoami; docker ps; df -h /"
+
+      - name: Connection successful
+        run: echo "GitHub Actions successfully connected to GCP VM"
+
