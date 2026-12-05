@@ -1,0 +1,90 @@
+name: Deploy Finance AI to GCP
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: finance-ai-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      GCP_PROJECT: ${{ vars.GCP_PROJECT_ID }}
+      GCP_ZONE: ${{ vars.GCP_VM_ZONE }}
+      GCP_VM: ${{ vars.GCP_VM_NAME }}
+      SSH_USER: saisrivatsa143
+      DEPLOY_ID: ${{ github.run_id }}-${{ github.run_attempt }}
+      DOCKER_BUILD_RECORD_UPLOAD: 'false'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Build Docker image on GitHub
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64
+          push: false
+          load: true
+          tags: private-finance-ai:deploy-${{ env.DEPLOY_ID }}
+          labels: org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha,scope=finance-ai
+          cache-to: type=gha,scope=finance-ai,mode=max,ignore-error=true
+
+      - name: Package Docker image
+        shell: bash
+        run: |
+          docker save "private-finance-ai:deploy-$DEPLOY_ID" | gzip -1 > "$RUNNER_TEMP/finance-$DEPLOY_ID.tar.gz"
+          cp scripts/deploy_to_vm.sh "$RUNNER_TEMP/deploy-$DEPLOY_ID.sh"
+          ls -lh "$RUNNER_TEMP/finance-$DEPLOY_ID.tar.gz"
+
+      # Authenticate after the build; GCP credentials never enter the build context.
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@v3
+        with:
+          project_id: ${{ vars.GCP_PROJECT_ID }}
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+
+      - name: Set up Google Cloud CLI
+        uses: google-github-actions/setup-gcloud@v3
+
+      - name: Transfer image and deployment script via IAP
+        shell: bash
+        run: |
+          gcloud compute scp \
+            "$RUNNER_TEMP/finance-$DEPLOY_ID.tar.gz" \
+            "$RUNNER_TEMP/deploy-$DEPLOY_ID.sh" \
+            "$SSH_USER@$GCP_VM:~/" \
+            --project="$GCP_PROJECT" --zone="$GCP_ZONE" \
+            --tunnel-through-iap --ssh-key-expire-after=60m --quiet
+
+      - name: Refresh Google Cloud authentication before deployment
+        uses: google-github-actions/auth@v3
+        with:
+          project_id: ${{ vars.GCP_PROJECT_ID }}
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+
+      - name: Deploy and verify health
+        shell: bash
+        run: |
+          gcloud compute ssh "$SSH_USER@$GCP_VM" \
+            --project="$GCP_PROJECT" --zone="$GCP_ZONE" \
+            --tunnel-through-iap --ssh-key-expire-after=60m --quiet \
+            --command="bash ~/deploy-$DEPLOY_ID.sh $DEPLOY_ID"
