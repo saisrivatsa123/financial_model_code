@@ -246,7 +246,7 @@ def editable_table(df, sheet_name):
             disabled=edit_mode,
             help=(
                 "When enabled, reprocessed results "
-                "will be saved to Neon PostgreSQL. "
+                "will be saved to Prisma Postgres. "
                 "Otherwise, results are preview only."
             )
         )
@@ -531,7 +531,7 @@ def editable_table(df, sheet_name):
                         )
 
                     # --------------------------------
-                    # SAVE INTO NEON POSTGRESQL
+                    # SAVE INTO Prisma Postgres
                     # --------------------------------
 
                     saved_to_database = False
@@ -877,7 +877,7 @@ def editable_table(df, sheet_name):
                     if item.get("saved_to_database"):
 
                         st.success(
-                            "Result saved into Neon PostgreSQL."
+                            "Result saved into Prisma Postgres."
                         )
 
                     else:
@@ -1104,7 +1104,7 @@ if st.sidebar.button("Reload data", width='stretch'):
     st.cache_data.clear()
     st.rerun()
 
-# Export current Neon data to an Excel workbook on demand.
+# Export current database data to an Excel workbook on demand.
 if st.sidebar.button("Prepare Excel export"):
     from io import BytesIO
     output = BytesIO()
@@ -1112,7 +1112,7 @@ if st.sidebar.button("Prepare Excel export"):
         for name, frame in db.load_frames().items():
             frame.to_excel(writer, sheet_name=name, index=False)
     st.sidebar.download_button(
-        "Download Neon data as Excel",
+        "Download transactions as Excel",
         data=output.getvalue(),
         file_name="bank_messages_export.xlsx",
         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
@@ -1198,7 +1198,7 @@ with tab_rev:
 # ---------------------------------------------------------------- manual test
 with tab_try:
     text = st.text_area("Paste an SMS or email text", height=120)
-    save = st.checkbox("Also save the result to Neon")
+    save = st.checkbox("Also save the result to database")
     if st.button("Extract") and text.strip():
         with st.spinner("Running the model..."):
             row = service.row_from_text(text, {"received_at": pd.Timestamp.now().strftime("%Y-%m-%d %H:%M"),

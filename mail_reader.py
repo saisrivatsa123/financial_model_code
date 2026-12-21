@@ -25,6 +25,7 @@ from email.message import EmailMessage
 from email.utils import parseaddr, parsedate_to_datetime
 from dotenv import load_dotenv
 import core   # also loads the .env file
+from zoneinfo import ZoneInfo
 load_dotenv()
 
 
@@ -242,7 +243,7 @@ class MailBox:
     def _scan(self, known_ids):
         """Fetch unread bank emails received today onwards."""
 
-        today = datetime.now().strftime("%d-%b-%Y")
+        today = datetime.now(ZoneInfo("Asia/Kolkata")).strftime("%d-%b-%Y")
 
         typ, data = self.M.uid(
             "SEARCH",

@@ -44,12 +44,12 @@ class LazyEmbeddings:
 
 
 def _get_agent(state):
-    """Read latest Neon rows on every question; rebuild only if contents changed."""
-    from finance_rag_agent import FIELDS, FinanceAgent, Snapshot, load_neon
-    dsn = os.getenv('NEON_DATABASE_URL') or os.getenv('DATABASE_URL')
+    """Read latest PostgreSQL rows on every question; rebuild only if contents changed."""
+    from finance_rag_agent import FIELDS, FinanceAgent, Snapshot, load_postgres
+    dsn = os.getenv('DATABASE_URL')
     if not dsn:
         raise RuntimeError('Database connection is not configured')
-    records = load_neon(dsn)  # read-only PostgreSQL transaction; no sample fallback
+    records = load_postgres(dsn)  # read-only PostgreSQL transaction; no sample fallback
     # Hash only in session memory. Detect edits/deletions as well as new records.
     signature = hashlib.sha256()
     for row in sorted(records, key=lambda r: str(r.get('id'))):
@@ -61,7 +61,7 @@ def _get_agent(state):
         return old
     if PREFIX+'reports' not in state:
         state[PREFIX+'reports'] = tempfile.TemporaryDirectory(prefix='finance_chat_')
-    store = Snapshot(records, 'NEON TRANSACTIONS (read-only snapshot)')
+    store = Snapshot(records,'POSTGRES TRANSACTIONS (read-only snapshot)')
     try:
         model = None if os.getenv('FINANCE_CHAT_USE_GPT2', '1') == '0' else SharedGGUF()
         agent = FinanceAgent(store, model, LazyEmbeddings(), state[PREFIX+'reports'].name)
@@ -204,7 +204,7 @@ def render_finance_chat():
         heading.markdown('**🤖 Private Finance AI**')
         expand.button('Shrink' if s[PREFIX+'wide'] else 'Expand', key=PREFIX+'expand',
                       on_click=_toggle, args=(PREFIX+'wide',), width='stretch')
-        st.caption('Ask My Transactions · read-only Neon data')
+        st.caption('Ask My Transactions · read-only PostgreSQL data')
         st.button('Clear chat', key=PREFIX+'clear', on_click=_clear)
         history = st.container(height=420, key=PREFIX+'history', border=False)
         with history:

@@ -1,4 +1,4 @@
-"""Persistent, user-approved merchant category memory for Neon."""
+"""Persistent, user-approved merchant category memory for PostgreSQL."""
 import hashlib
 import logging
 import unicodedata

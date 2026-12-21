@@ -8,6 +8,8 @@ from html.parser import HTMLParser
 from urllib.parse import urlparse
 from dotenv import load_dotenv
 from decimal import Decimal, InvalidOperation
+from learning import lookup_category
+from merchant_search import search_merchant_category
 
 load_dotenv()
 # ----------------------------------------------------------------------------
@@ -706,25 +708,76 @@ def validate_transaction(data, message):
             data["category"] = None
             data["is_p2m"] = None
 
+
     # ------------------------------------------------
-    # 4. Correct merchant category
+    # 4. Correct and verify merchant category
     # ------------------------------------------------
 
-    # Only reuse memory for merchants independently extracted from the message.
     from learning import lookup_category
-    learned_category = lookup_category(actual_merchant, data.get("type"))
-    actual_category = learned_category or classify_merchant(data.get("merchant"))
+    from merchant_search import search_merchant_category
 
+    merchant = actual_merchant
+    transaction_type = data.get("type")
+    predicted_category = data.get("category")
+
+    is_business = (
+        str(data.get("is_p2m")).strip().lower() == "true"
+    )
+
+    actual_category = None
+    category_source = "unverified"
+
+    # 1. User-approved merchant memory
+    if merchant:
+        actual_category = lookup_category(
+            merchant,
+            transaction_type
+        )
+
+        if actual_category:
+            category_source = "merchant_learning"
+
+    # 2. Existing keyword classification
+    if not actual_category:
+        actual_category = classify_merchant(merchant)
+
+        if actual_category:
+            category_source = "keyword"
+
+    # 3. Web-based merchant classification
+    if (
+        not actual_category
+        and merchant
+        and transaction_type == "debit"
+        and is_business
+    ):
+        actual_category = search_merchant_category(
+            merchant
+        )
+
+        if actual_category:
+            category_source = "web_search"
+
+    # 4. Do not retain an unverified GPT-2 category
+    # for an independently identified business payment.
     if actual_category:
-
-        if data.get("category") != actual_category:
-
-            print(
-                f"Category corrected: "
-                f"{data.get('category')} -> {actual_category}"
-            )
-
         data["category"] = actual_category
+
+    elif merchant and is_business and transaction_type == "debit":
+        data["category"] = None
+
+    else:
+        data["category"] = predicted_category
+        category_source = "model_unverified"
+
+    print(
+        f"[Category] "
+        f"Predicted: {predicted_category} | "
+        f"Final: {data.get('category')} | "
+        f"Source: {category_source}"
+    )
+
+
 
     # 5. Correct explicit account suffix, date and UPI mode.
     account_match = re.search(

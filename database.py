@@ -1,4 +1,4 @@
-"""Neon PostgreSQL persistence for bank alerts."""
+"""PostgreSQL persistence for bank alerts."""
 import hashlib
 import json
 import os
@@ -37,7 +37,7 @@ EDITABLE_COLUMNS = {
 
 
 def get_connection():
-    return psycopg.connect(os.environ['NEON_DATABASE_URL'], connect_timeout=15)
+    return psycopg.connect(os.environ['DATABASE_URL'],connect_timeout=15)
 
 
 def save_reprocessed_record(message_id, row):
@@ -171,32 +171,58 @@ def save_reprocessed_record(message_id, row):
 def init_db():
     with get_connection() as conn:
         with conn.cursor() as cur:
-            cur.execute('''CREATE TABLE IF NOT EXISTS transactions (
-                id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-                transaction_key TEXT NOT NULL UNIQUE,
-                message_id TEXT,
-                bank_name TEXT,
-                account_number TEXT,
-                transaction_type TEXT,
-                amount NUMERIC(18,2),
-                currency TEXT DEFAULT 'INR',
-                transaction_date TIMESTAMP,
-                transaction_mode TEXT,
-                merchant TEXT,
-                reference_number TEXT,
-                category TEXT,
-                raw_data JSONB,
-                created_at TIMESTAMPTZ DEFAULT NOW()
-            )''')
-            cur.execute('''CREATE TABLE IF NOT EXISTS bank_messages (
-                message_id TEXT PRIMARY KEY,
-                message_type TEXT NOT NULL,
-                payload JSONB NOT NULL,
-                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-            )''')
-            cur.execute('''CREATE INDEX IF NOT EXISTS idx_transactions_date
-                ON transactions(transaction_date DESC)''')
 
+            # Financial transactions
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS transactions (
+                    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                    transaction_key TEXT NOT NULL UNIQUE,
+                    message_id TEXT,
+                    bank_name TEXT,
+                    account_number TEXT,
+                    transaction_type TEXT,
+                    amount NUMERIC(18,2),
+                    currency TEXT DEFAULT 'INR',
+                    transaction_date TIMESTAMP,
+                    transaction_mode TEXT,
+                    merchant TEXT,
+                    reference_number TEXT,
+                    category TEXT,
+                    raw_data JSONB,
+                    created_at TIMESTAMPTZ DEFAULT NOW()
+                )
+            """)
+
+            # Bank messages and email processing
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS bank_messages (
+                    message_id TEXT PRIMARY KEY,
+                    message_type TEXT NOT NULL,
+                    payload JSONB NOT NULL,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                )
+            """)
+
+            # AI learning and user feedback
+            cur.execute("""
+                CREATE TABLE IF NOT EXISTS learning_memory (
+                    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                    message_hash TEXT NOT NULL UNIQUE,
+                    original_message TEXT NOT NULL,
+                    predicted_output JSONB NOT NULL DEFAULT '{}'::jsonb,
+                    corrected_output JSONB NOT NULL,
+                    feedback_source TEXT NOT NULL DEFAULT 'manual_edit',
+                    is_verified BOOLEAN NOT NULL DEFAULT FALSE,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                )
+            """)
+
+            # Transaction date index
+            cur.execute("""
+                CREATE INDEX IF NOT EXISTS idx_transactions_date
+                ON transactions(transaction_date DESC)
+            """)
 
 def _str(value):
     return str(value).strip().lower() if value is not None else ''

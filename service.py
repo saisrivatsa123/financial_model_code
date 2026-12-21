@@ -107,7 +107,7 @@ def poll_once():
 
 
 class Poller:
-    def __init__(self, interval_minutes=1):
+    def __init__(self, interval_minutes=5):
         self.interval = interval_minutes * 60
         self.enabled = True
 

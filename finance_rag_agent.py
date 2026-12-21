@@ -103,8 +103,8 @@ def sample_transactions(anchor=None):
             for i, (d, m, c, a, t, b, mode) in enumerate(entries, 1)]
 
 
-def load_neon(dsn):
-    """Read-only snapshot; use a SELECT-only Neon role and SSL DSN."""
+def load_postgres(dsn):
+    """Read-only snapshot; use a SELECT-only PostgreSQL role and SSL DSN."""
     import psycopg
     from psycopg.rows import dict_row
     with psycopg.connect(dsn, row_factory=dict_row, connect_timeout=10) as conn:
@@ -1337,11 +1337,11 @@ class FinanceAgent:
             if p.image and result['figure'] is None: result['note']+=' No image generated because no valid numeric chart is available.'
 
 
-def create_agent(use_neon=False, model_path=None, llm=None, embedding_model=None, output_dir='finance_reports'):
-    if use_neon:
-        dsn=os.getenv('NEON_DATABASE_URL')
-        if not dsn: raise ValueError('Set NEON_DATABASE_URL to your read-only Neon SSL connection string.')
-        records=load_neon(dsn); label='NEON TRANSACTIONS (read-only snapshot)'
+def create_agent(use_postgres=False, model_path=None, llm=None, embedding_model=None, output_dir='finance_reports'):
+    if use_postgres:
+        dsn=os.getenv('DATABASE_URL')
+        if not dsn: raise ValueError('Set DATABASE_URL to your read-only PostgreSQL SSL connection string.')
+        records=load_postgres(dsn); label='POSTGRES TRANSACTIONS (read-only snapshot)'
     else: records=sample_transactions(); label='SYNTHETIC SAMPLE DATA'
     store=Snapshot(records,label)
     llm=llm if llm is not None else load_llm(model_path)
@@ -1369,11 +1369,11 @@ def show_result(result, debug=False):
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--neon',action='store_true')
+    parser.add_argument('--postgres',action='store_true')
     parser.add_argument('--model-path')
     parser.add_argument('--output-dir',default='finance_reports')
     args=parser.parse_args()
-    agent=create_agent(args.neon,args.model_path,output_dir=args.output_dir)
+    agent=create_agent(args.postgres,args.model_path,output_dir=args.output_dir)
     print('Ask about your transactions. Type exit to quit or reset to clear conversation.')
     while True:
         try: question=input('\nYou: ').strip()
